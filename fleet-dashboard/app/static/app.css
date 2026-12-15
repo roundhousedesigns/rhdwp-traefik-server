@@ -1,0 +1,197 @@
+:root {
+  color-scheme: dark;
+  --bg: #10161d;
+  --card: #18222d;
+  --card-2: #202b38;
+  --line: #314153;
+  --text: #e8eef6;
+  --muted: #b7c4d4;
+  --accent: #8ec7ff;
+  --ok: #8ee0b8;
+  --warn: #f0d48a;
+  --danger: #ffb4b4;
+  --danger-bg: #6e2a2a;
+  --focus: #9ecbff;
+  font-family: "Segoe UI", system-ui, sans-serif;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.45;
+}
+
+h1, h2, h3, p { margin: 0; }
+
+button, input, select, textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button, input, select, textarea { background: #101820; }
+
+button {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.45rem 0.75rem;
+  background: #243140;
+  cursor: pointer;
+}
+
+button:disabled { opacity: 0.55; cursor: not-allowed; }
+
+button.primary { background: #1d4f7a; border-color: #3d7eb8; }
+button.danger { background: var(--danger-bg); border-color: #a85a5a; }
+button.quiet { background: transparent; }
+
+a.skip {
+  position: absolute;
+  left: 0.5rem;
+  top: -3rem;
+  background: #fff;
+  color: #000;
+  padding: 0.4rem 0.6rem;
+  z-index: 5;
+}
+
+a.skip:focus { top: 0.5rem; }
+
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.top {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  align-items: end;
+  padding: 1rem 1.25rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.eyebrow {
+  color: var(--accent);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-size: 0.75rem;
+}
+
+.top-actions, .row, .actions, .meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.filter input, .field input, .field select, .card input, .modal input, .modal select, textarea {
+  display: block;
+  width: 100%;
+  margin-top: 0.25rem;
+  padding: 0.45rem 0.55rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.checks input { width: auto; margin: 0; }
+
+.filter { min-width: 14rem; }
+
+.banner, .error { color: var(--danger); }
+.banner { padding: 0.75rem 1.25rem; }
+
+.muted { color: var(--muted); }
+.ok { color: var(--ok); }
+.warn { color: var(--warn); }
+
+.login-wrap {
+  display: grid;
+  place-items: center;
+  min-height: calc(100vh - 5rem);
+  padding: 1rem;
+}
+
+.card, .host, .stack, .job, .modal {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.card { width: min(28rem, 100%); padding: 1.25rem; display: grid; gap: 0.75rem; }
+
+.layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(18rem, 24rem);
+  gap: 1rem;
+  padding: 1rem;
+  align-items: start;
+}
+
+#hosts { display: grid; gap: 1rem; }
+
+.host { padding: 0.9rem; }
+.host header { display: flex; justify-content: space-between; gap: 0.75rem; align-items: start; }
+.host h2 { font-size: 1.15rem; }
+
+.stack { margin-top: 0.6rem; background: var(--card-2); }
+.stack summary {
+  cursor: pointer;
+  padding: 0.7rem 0.8rem;
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+.stack .body { padding: 0 0.8rem 0.8rem; display: grid; gap: 0.7rem; }
+
+table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+th, td { text-align: left; padding: 0.35rem 0.4rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+.table-wrap { overflow-x: auto; }
+
+.image { color: var(--muted); font-size: 0.8rem; }
+
+.actions { margin-top: 0.2rem; }
+.field { display: grid; gap: 0.2rem; min-width: 7rem; }
+.checks { display: flex; flex-wrap: wrap; gap: 0.6rem 1rem; }
+.checks label { display: flex; gap: 0.35rem; align-items: center; }
+
+#jobs { position: sticky; top: 0.5rem; display: grid; gap: 0.6rem; }
+.job { padding: 0.75rem; }
+.job pre {
+  white-space: pre-wrap;
+  overflow: auto;
+  max-height: 22rem;
+  background: #0d131a;
+  padding: 0.6rem;
+  border-radius: 6px;
+  margin: 0.5rem 0 0;
+}
+.job[data-state="ok"] { border-color: #2f6b52; }
+.job[data-state="fail"] { border-color: #8a4040; }
+.job ul { margin: 0.4rem 0 0; padding-left: 1.1rem; }
+
+.backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.62);
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  z-index: 4;
+}
+.modal { width: min(40rem, 100%); padding: 1rem; display: grid; gap: 0.7rem; max-height: 90vh; overflow: auto; }
+.modal p { color: var(--muted); }
+.modal code, .mono {
+  font-family: ui-monospace, "Cascadia Code", monospace;
+  font-size: 0.88rem;
+}
+textarea { min-height: 16rem; resize: vertical; }
+
+@media (max-width: 900px) {
+  .layout { grid-template-columns: 1fr; }
+  .top { flex-direction: column; align-items: stretch; }
+  #jobs { position: static; }
+}

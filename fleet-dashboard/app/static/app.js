@@ -1,0 +1,666 @@
+"use strict";
+
+let csrf = "";
+
+const PHP_CHOICES = ["8.1", "8.2", "8.3", "8.4"];
+
+function el(tag, attrs, children) {
+  const node = document.createElement(tag);
+  Object.entries(attrs || {}).forEach(function (entry) {
+    const key = entry[0];
+    const value = entry[1];
+    if (key === "text") node.textContent = value;
+    else if (key === "disabled") node.disabled = Boolean(value);
+    else node.setAttribute(key, value);
+  });
+  (children || []).forEach(function (child) {
+    node.append(child);
+  });
+  return node;
+}
+
+function formatBytes(value) {
+  if (value == null || Number.isNaN(value)) return "—";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let size = Number(value);
+  let index = 0;
+  while (size >= 1024 && index < units.length - 1) {
+    size /= 1024;
+    index += 1;
+  }
+  return size.toFixed(index === 0 ? 0 : 1) + " " + units[index];
+}
+
+function formatWhen(epoch) {
+  if (!epoch) return "";
+  const formatted = new Date(epoch * 1000).toLocaleString("en-US", {
+    timeZone: "America/New_York",
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+  return formatted + " ET";
+}
+
+function splitIps(list) {
+  function isPrivate(ip) {
+    if (ip.indexOf("10.") === 0 || ip.indexOf("192.168.") === 0) return true;
+    const match = /^172\.(\d+)\./.exec(ip);
+    return Boolean(match && Number(match[1]) >= 16 && Number(match[1]) <= 31);
+  }
+  return {
+    public: (list || []).filter(function (ip) { return !isPrivate(ip); }),
+    private: (list || []).filter(isPrivate),
+  };
+}
+
+async function api(path, options) {
+  const settings = options || {};
+  const headers = new Headers(settings.headers || {});
+  if (csrf) headers.set("X-CSRF-Token", csrf);
+  if (settings.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  const response = await fetch(path, {
+    method: settings.method || "GET",
+    headers: headers,
+    body: settings.body,
+    credentials: "same-origin",
+  });
+  const data = await response.json().catch(function () { return {}; });
+  if (!response.ok) {
+    if (response.status === 401 && path !== "/api/login") showLogin();
+    const error = new Error(data.error || "Request failed");
+    error.status = response.status;
+    throw error;
+  }
+  return data;
+}
+
+function banner(text) {
+  const node = document.getElementById("banner");
+  node.hidden = !text;
+  node.textContent = text || "";
+}
+
+function showLogin() {
+  csrf = "";
+  document.getElementById("login-view").hidden = false;
+  document.getElementById("fleet-view").hidden = true;
+  document.getElementById("refresh").hidden = true;
+  document.getElementById("logout").hidden = true;
+}
+
+function showFleet() {
+  document.getElementById("login-view").hidden = true;
+  document.getElementById("fleet-view").hidden = false;
+  document.getElementById("refresh").hidden = false;
+  document.getElementById("logout").hidden = false;
+}
+
+function confirmAction(options) {
+  return new Promise(function (resolve) {
+    const root = document.getElementById("modal-root");
+    const previous = document.activeElement;
+    const dialog = el("div", {
+      class: "modal",
+      role: "dialog",
+      "aria-modal": "true",
+      "aria-labelledby": "modal-title",
+    });
+    dialog.append(el("h2", { id: "modal-title", text: options.title }));
+    (options.paragraphs || []).forEach(function (text) {
+      dialog.append(el("p", { text: text }));
+    });
+    if (options.command) {
+      dialog.append(el("code", { class: "mono", text: options.command }));
+    }
+    if (options.extra) dialog.append(options.extra);
+    let input = null;
+    if (options.typed) {
+      input = el("input", { id: "confirm-input", autocomplete: "off", "aria-describedby": "modal-title" });
+      const label = el("label", { text: "Type " + options.typed + " to confirm" }, [input]);
+      dialog.append(label);
+    }
+    const cancel = el("button", { type: "button", class: "quiet", text: "Cancel" });
+    const run = el("button", { type: "button", class: "danger", text: "Run" });
+    if (input) run.disabled = true;
+    dialog.append(el("div", { class: "row" }, [cancel, run]));
+    const backdrop = el("div", { class: "backdrop" }, [dialog]);
+
+    function close(value) {
+      document.removeEventListener("keydown", onKey);
+      root.replaceChildren();
+      if (previous && previous.focus) previous.focus();
+      resolve(value);
+    }
+
+    function onKey(event) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        close(null);
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const items = dialog.querySelectorAll("button, input, textarea, select");
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+
+    cancel.addEventListener("click", function () { close(null); });
+    backdrop.addEventListener("click", function (event) {
+      if (event.target === backdrop) close(null);
+    });
+    run.addEventListener("click", function () { close(options.extraValue ? options.extraValue() : true); });
+    if (input) {
+      input.addEventListener("input", function () {
+        run.disabled = input.value !== options.typed;
+      });
+    }
+    document.addEventListener("keydown", onKey);
+    root.replaceChildren(backdrop);
+    (input || cancel).focus();
+  });
+}
+
+function jobCard(title) {
+  document.getElementById("jobs-empty").hidden = true;
+  const card = el("article", { class: "job" });
+  card.append(el("h3", { text: title }));
+  card.append(el("p", { class: "muted job-status", text: "Running" }));
+  card.append(el("div", { class: "packages" }));
+  card.append(el("pre", { text: "" }));
+  document.getElementById("jobs").prepend(card);
+  return card;
+}
+
+function renderJob(card, job) {
+  card.querySelector("pre").textContent = job.output || "";
+  const status = card.querySelector(".job-status");
+  if (!job.done) {
+    status.textContent = "Running";
+    return;
+  }
+  card.dataset.state = job.ok ? "ok" : "fail";
+  status.textContent = job.ok ? "Finished" : "Failed";
+  status.className = job.ok ? "ok job-status" : "error job-status";
+  const packages = card.querySelector(".packages");
+  packages.replaceChildren();
+  if (Array.isArray(job.packages)) {
+    if (job.packages.length) {
+      packages.append(el("p", { text: "Upgraded packages" }));
+      const list = el("ul");
+      job.packages.forEach(function (name) { list.append(el("li", { text: name })); });
+      packages.append(list);
+    } else if (job.ok) {
+      packages.append(el("p", { text: "No packages were upgraded." }));
+    }
+  }
+  if (job.summary) packages.append(el("p", { class: "muted", text: job.summary }));
+  if (job.export_path) packages.append(el("p", { text: "Export: " + job.export_path }));
+}
+
+async function watchJob(jobId, card) {
+  for (;;) {
+    const job = await api("/api/jobs/" + jobId);
+    renderJob(card, job);
+    if (job.done) return job;
+    await new Promise(function (resolve) { setTimeout(resolve, 1000); });
+  }
+}
+
+async function runAction(label, section, path, payload, title) {
+  const card = jobCard(title);
+  try {
+    const accepted = await api(path, { method: "POST", body: JSON.stringify(payload) });
+    await watchJob(accepted.job_id, card);
+    await loadHost(label, section, true);
+  } catch (error) {
+    card.dataset.state = "fail";
+    card.querySelector(".job-status").textContent = "Failed";
+    card.querySelector(".job-status").className = "error job-status";
+    card.querySelector("pre").textContent = error.message;
+  }
+}
+
+function traefikCommand(op, flags) {
+  const args = [];
+  if (flags.api) args.push("-a");
+  if (flags.buffering) args.push("-b");
+  if (flags.clear_logs) args.push("-c");
+  if (flags.dev) args.push("-d");
+  if (flags.log_level) args.push("-l", flags.log_level);
+  if (flags.adminer) args.push("-m", flags.adminer);
+  if (flags.portainer) args.push("-p");
+  if (flags.staging) args.push("-s");
+  const start = "/srv/rhdwp/rhdwpTraefik" + (args.length ? " " + args.join(" ") : "");
+  if (op === "stop") return "/srv/rhdwp/rhdwpTraefik -k";
+  if (op === "restart") return "/srv/rhdwp/rhdwpTraefik -k && " + start;
+  return start;
+}
+
+function readFlags(scope) {
+  function checked(name) {
+    return Boolean(scope.querySelector('[name="' + name + '"]').checked);
+  }
+  return {
+    api: checked("api"),
+    buffering: checked("buffering"),
+    clear_logs: checked("clear_logs"),
+    dev: checked("dev"),
+    portainer: checked("portainer"),
+    staging: checked("staging"),
+    log_level: scope.querySelector('[name="log_level"]').value,
+    adminer: scope.querySelector('[name="adminer"]').value.trim(),
+  };
+}
+
+function containerTable(containers) {
+  const wrap = el("div", { class: "table-wrap" });
+  if (!containers.length) {
+    wrap.append(el("p", { class: "muted", text: "No running containers." }));
+    return wrap;
+  }
+  const table = el("table");
+  const head = el("tr");
+  ["Service", "Container", "CPU", "Memory", "Net I/O", "Block I/O", "PIDs"].forEach(function (name) {
+    head.append(el("th", { text: name, scope: "col" }));
+  });
+  table.append(el("thead", {}, [head]));
+  const body = el("tbody");
+  containers.forEach(function (container) {
+    const row = el("tr");
+    const service = el("td");
+    service.append(el("div", { text: container.service || "—" }));
+    service.append(el("div", { class: "image", text: container.image || "" }));
+    row.append(service);
+    row.append(el("td", { text: container.name || "—" }));
+    row.append(el("td", { text: container.cpu || "—" }));
+    const memory = el("td");
+    memory.append(el("div", { text: container.mem_usage || "—" }));
+    if (container.mem_percent) memory.append(el("div", { class: "image", text: container.mem_percent }));
+    row.append(memory);
+    row.append(el("td", { text: container.net_io || "—" }));
+    row.append(el("td", { text: container.block_io || "—" }));
+    row.append(el("td", { text: String(container.pids || 0) }));
+    body.append(row);
+  });
+  table.append(body);
+  wrap.append(table);
+  return wrap;
+}
+
+function rollupText(rollup) {
+  if (!rollup) return "0 containers";
+  return rollup.containers + " running · CPU sum " + rollup.cpu_percent + "% · memory " + formatBytes(rollup.mem_used);
+}
+
+async function guarded(label, section, options, path, payload, title) {
+  const accepted = await confirmAction(options);
+  if (!accepted) return;
+  await runAction(label, section, path, payload, title);
+}
+
+function siteActions(host, section, group) {
+  const site = group.site || {};
+  const name = group.id;
+  const sudo = Boolean(host.meta && host.meta.sudo_nopasswd);
+  const box = el("div", { class: "actions" });
+  const base = "/api/hosts/" + encodeURIComponent(host.label) + "/sites/" + encodeURIComponent(name);
+
+  if (!sudo) {
+    box.append(el("p", {
+      class: "warn",
+      text: "Passwordless sudo is not available on this host. apt, Traefik, and rhdwpStack actions will not run. Plugin updates and database exports use Docker only.",
+    }));
+  }
+
+  if (site.has_compose) {
+    box.append(actionButton("Update all plugins", async function () {
+      await guarded(host.label, section, {
+        title: "Update plugins on " + name,
+        paragraphs: ["Runs wp-cli in this stack. Installed plugins are upgraded."],
+        command: "docker compose run --rm -T wp-cli wp plugin update --all",
+      }, base + "/plugin-update", { confirm: name }, "Plugins " + name);
+    }));
+    box.append(actionButton("Export database", async function () {
+      await guarded(host.label, section, {
+        title: "Export database for " + name,
+        paragraphs: ["Writes a SQL dump into this stack's extra/ directory."],
+        command: "docker compose run --rm -T wp-cli wp db export -",
+      }, base + "/db-export", { confirm: name }, "Export " + name);
+    }));
+  }
+
+  if (site.has_stack) {
+    const limit = el("input", { name: "limit", value: site.memory || "64M", "aria-label": "WP_MEMORY_LIMIT" });
+    const maximum = el("input", { name: "maximum", value: site.max_memory || "256M", "aria-label": "WP_MAX_MEMORY_LIMIT" });
+    box.append(el("label", { class: "field", text: "WP_MEMORY_LIMIT" }, [limit]));
+    box.append(el("label", { class: "field", text: "WP_MAX_MEMORY_LIMIT" }, [maximum]));
+    box.append(actionButton("Set memory", async function () {
+      await guarded(host.label, section, {
+        title: "Change memory on " + name,
+        paragraphs: ["Recreates the stack with rhdwpStack -m."],
+        command: "./rhdwpStack -m " + limit.value.trim() + ":" + maximum.value.trim(),
+      }, base + "/memory", { confirm: name, limit: limit.value.trim(), maximum: maximum.value.trim() }, "Memory " + name);
+    }, !sudo));
+
+    box.append(actionButton("Shuffle salts", async function () {
+      await guarded(host.label, section, {
+        title: "Shuffle salts on " + name,
+        paragraphs: ["Restarts the stack and logs every WordPress session out."],
+        command: "./rhdwpStack -l",
+        typed: name,
+      }, base + "/salts", { confirm: name }, "Salts " + name);
+    }, !sudo));
+
+    const redisOn = site.redis === "true";
+    box.append(actionButton(redisOn ? "Disable Redis" : "Enable Redis", async function () {
+      await guarded(host.label, section, {
+        title: (redisOn ? "Disable" : "Enable") + " Redis on " + name,
+        paragraphs: ["Rebuilds the stack with rhdwpStack -e REDIS=..."],
+        command: "./rhdwpStack -e REDIS=" + (redisOn ? "false" : "true"),
+      }, base + "/redis", { confirm: name, enabled: !redisOn }, "Redis " + name);
+    }, !sudo));
+
+    const debugOn = site.debug === "1" || site.debug === "true" || site.debug === "on";
+    box.append(actionButton(debugOn ? "Turn debug off" : "Turn debug on", async function () {
+      const paragraphs = ["Sets WORDPRESS_DEBUG with rhdwpStack -d and restarts the stack."];
+      if (debugOn) paragraphs.push("Turning debug off deletes site_files/wp-content/debug.log.");
+      await guarded(host.label, section, {
+        title: "Debug " + (debugOn ? "off" : "on") + " for " + name,
+        paragraphs: paragraphs,
+        command: "./rhdwpStack -d " + (debugOn ? "off" : "on"),
+      }, base + "/debug", { confirm: name, mode: debugOn ? "off" : "on" }, "Debug " + name);
+    }, !sudo));
+
+    box.append(actionButton("View debug.log", async function () {
+      const card = jobCard("debug.log " + name);
+      try {
+        const data = await api(base + "/debug-log");
+        const note = data.bytes ? formatBytes(data.bytes) : "empty";
+        card.querySelector(".job-status").textContent = data.truncated ? note + ", last 120KB" : note;
+        card.querySelector("pre").textContent = data.text || "(no debug.log)";
+        card.dataset.state = "ok";
+      } catch (error) {
+        card.dataset.state = "fail";
+        card.querySelector("pre").textContent = error.message;
+      }
+    }));
+
+    const versions = PHP_CHOICES.slice();
+    if (site.php && versions.indexOf(site.php) === -1) versions.unshift(site.php);
+    const select = el("select", { "aria-label": "PHP version" });
+    versions.forEach(function (version) {
+      const option = el("option", { value: version, text: version });
+      if (version === site.php) option.selected = true;
+      select.append(option);
+    });
+    box.append(el("label", { class: "field", text: "PHP version" }, [select]));
+    box.append(actionButton("Change PHP", async function () {
+      await guarded(host.label, section, {
+        title: "Change PHP on " + name,
+        paragraphs: ["Rebuilds the stack image tag with rhdwpStack -e PHP_VER=..."],
+        command: "./rhdwpStack -e PHP_VER=" + select.value,
+      }, base + "/php", { confirm: name, version: select.value }, "PHP " + name);
+    }, !sudo));
+
+    box.append(actionButton("Edit .env", async function () {
+      let content = "";
+      try {
+        const data = await api(base + "/env");
+        content = data.content || "";
+      } catch (error) {
+        banner(error.message);
+        return;
+      }
+      const area = el("textarea", { "aria-label": ".env for " + name });
+      area.value = content;
+      const saved = await confirmAction({
+        title: "Edit .env for " + name,
+        paragraphs: [
+          "Saves the file and runs rhdwpStack -q, which rewrites .env to the stack's canonical keys and recreates containers.",
+          "Command substitution and statement separators are rejected.",
+          sudo ? "" : "This host has no passwordless sudo, so the reload will fail until that is granted.",
+        ].filter(Boolean),
+        command: "write .env && ./rhdwpStack -q",
+        typed: name,
+        extra: area,
+        extraValue: function () { return area.value; },
+      });
+      if (typeof saved !== "string") return;
+      await runAction(host.label, section, base + "/env", { confirm: name, content: saved }, "Env " + name);
+    }));
+  }
+
+  const facts = [
+    site.virtual_host ? "host " + site.virtual_host : "",
+    site.php ? "PHP " + site.php : "",
+    "Redis " + (site.redis || "unset"),
+    "debug " + (site.debug || "unset"),
+    site.debug_log_bytes ? "log " + formatBytes(site.debug_log_bytes) : "",
+  ].filter(Boolean).join(" · ");
+  if (facts) box.prepend(el("p", { class: "muted", text: facts }));
+  return box;
+}
+
+function actionButton(label, onClick, disabled) {
+  const button = el("button", { type: "button", text: label, disabled: Boolean(disabled) });
+  button.addEventListener("click", onClick);
+  return button;
+}
+
+function traefikActions(host, section) {
+  const box = el("div", { class: "actions" });
+  const sudo = Boolean(host.meta && host.meta.sudo_nopasswd);
+  const flags = el("div", { class: "checks" });
+  [
+    ["api", "Traefik API (-a)"],
+    ["buffering", "Buffering (-b)"],
+    ["clear_logs", "Clear logs (-c)"],
+    ["dev", "Development (-d)"],
+    ["portainer", "Portainer (-p)"],
+    ["staging", "Staging certs (-s)"],
+  ].forEach(function (item) {
+    const input = el("input", { type: "checkbox", name: item[0] });
+    flags.append(el("label", { text: item[1] }, [input]));
+  });
+  const level = el("select", { name: "log_level", "aria-label": "Log level" });
+  level.append(el("option", { value: "", text: "Log level unchanged" }));
+  ["DEBUG", "PANIC", "FATAL", "ERROR", "WARN", "INFO"].forEach(function (name) {
+    level.append(el("option", { value: name, text: name }));
+  });
+  const adminer = el("input", { name: "adminer", placeholder: "adminer dirname", "aria-label": "Adminer project" });
+  box.append(flags);
+  box.append(el("label", { class: "field", text: "Log level (-l)" }, [level]));
+  box.append(el("label", { class: "field", text: "Adminer (-m)" }, [adminer]));
+  ["stop", "start", "restart"].forEach(function (op) {
+    box.append(actionButton(op.charAt(0).toUpperCase() + op.slice(1), async function () {
+      const chosen = readFlags(box);
+      const paragraphs = [
+        "Uses /srv/rhdwp/rhdwpTraefik. Start recreates the Traefik compose project, including down -v, which is how that script boots the proxy.",
+      ];
+      if (chosen.clear_logs) paragraphs.push("Clear logs (-c) deletes Traefik logs.");
+      if (chosen.staging) paragraphs.push("Staging (-s) switches certificate issuance to the Let's Encrypt staging server.");
+      if (op === "stop") paragraphs.push("Stop uses -k only. The checkboxes apply to start and restart.");
+      await guarded(host.label, section, {
+        title: "Traefik " + op + " on " + host.label,
+        paragraphs: paragraphs,
+        command: traefikCommand(op, chosen),
+        typed: host.label,
+      }, "/api/hosts/" + encodeURIComponent(host.label) + "/traefik", {
+        confirm: host.label,
+        op: op,
+        flags: chosen,
+      }, "Traefik " + op + " " + host.label);
+    }, !sudo));
+  });
+  return box;
+}
+
+function renderGroup(host, section, group) {
+  const details = el("details", { class: "stack", "data-stack": group.title + " " + group.id });
+  if (group.kind === "traefik") details.open = true;
+  const summary = el("summary");
+  summary.append(el("strong", { text: group.title }));
+  summary.append(el("span", { class: "muted", text: rollupText(group.rollup) }));
+  details.append(summary);
+  const body = el("div", { class: "body" });
+  body.append(containerTable(group.containers || []));
+  if (group.kind === "traefik") body.append(traefikActions(host, section));
+  if (group.kind === "site") body.append(siteActions(host, section, group));
+  details.append(body);
+  return details;
+}
+
+function renderHost(section, host) {
+  const body = section.querySelector(".host-body");
+  body.replaceChildren();
+  if (host.error) body.append(el("p", { class: "error", text: host.error }));
+  if (host.warnings) body.append(el("p", { class: "warn", text: host.warnings }));
+  const meta = host.meta || {};
+  const bits = [
+    meta.hostname || "",
+    meta.cpus ? meta.cpus + " CPUs" : "",
+    meta.load ? "load " + meta.load.map(function (n) { return Number(n).toFixed(2); }).join(" ") : "",
+    meta.mem_total ? "RAM free " + formatBytes(meta.mem_available) + " / " + formatBytes(meta.mem_total) : "",
+    rollupText(host.rollup),
+    host.collected_at ? formatWhen(host.collected_at) : "",
+  ].filter(Boolean);
+  body.append(el("p", { class: "muted", text: bits.join(" · ") }));
+  const apt = actionButton("Upgrade packages", async function () {
+    await guarded(host.label, section, {
+      title: "Upgrade packages on " + host.label,
+      paragraphs: [
+        "Runs sudo apt update && sudo apt upgrade -y --show-upgraded.",
+        "A noninteractive apt frontend is set so a config prompt cannot hang the job. Passwordless sudo is required.",
+      ],
+      command: "sudo apt update && sudo apt upgrade -y --show-upgraded",
+      typed: host.label,
+    }, "/api/hosts/" + encodeURIComponent(host.label) + "/apt-upgrade", { confirm: host.label }, "Apt " + host.label);
+  }, !meta.sudo_nopasswd);
+  body.append(el("div", { class: "actions" }, [apt]));
+  (host.groups || []).forEach(function (group) {
+    body.append(renderGroup(host, section, group));
+  });
+  applyFilter();
+}
+
+function hostShell(summary) {
+  const ips = splitIps(summary.ipv4);
+  const section = el("section", { class: "host", "data-host": summary.label });
+  const header = el("header");
+  const titles = el("div");
+  titles.append(el("h2", { text: summary.label }));
+  const line = [
+    summary.fqdn,
+    summary.status,
+    summary.region,
+    summary.type,
+    ips.public.length ? "public " + ips.public.join(", ") : "",
+    ips.private.length ? "private " + ips.private.join(", ") : "",
+  ].filter(Boolean).join(" · ");
+  titles.append(el("p", { class: "muted", text: line }));
+  header.append(titles);
+  const refresh = el("button", { type: "button", class: "quiet", text: "Refresh host" });
+  refresh.addEventListener("click", function () { loadHost(summary.label, section, true); });
+  header.append(refresh);
+  section.append(header);
+  section.append(el("div", { class: "host-body" }, [el("p", { class: "muted", text: "Collecting container stats…" })]));
+  return section;
+}
+
+async function loadHost(label, section, force) {
+  const path = "/api/hosts/" + encodeURIComponent(label) + (force ? "?refresh=1" : "");
+  try {
+    const host = await api(path);
+    renderHost(section, host);
+  } catch (error) {
+    const body = section.querySelector(".host-body");
+    body.replaceChildren(el("p", { class: "error", text: error.message }));
+  }
+}
+
+async function loadHosts() {
+  banner("");
+  const data = await api("/api/hosts");
+  if (data.error) banner(data.error);
+  const root = document.getElementById("hosts");
+  root.replaceChildren();
+  (data.hosts || []).forEach(function (summary) {
+    const section = hostShell(summary);
+    root.append(section);
+    loadHost(summary.label, section, false);
+  });
+  if (!data.hosts || !data.hosts.length) {
+    root.append(el("p", { text: "No Linodes are tagged dockerized." }));
+  }
+}
+
+function applyFilter() {
+  const query = document.getElementById("filter").value.trim().toLowerCase();
+  document.querySelectorAll("[data-stack]").forEach(function (node) {
+    const host = node.closest("[data-host]");
+    const hostName = host ? host.dataset.host.toLowerCase() : "";
+    const name = (node.dataset.stack || "").toLowerCase();
+    node.hidden = Boolean(query) && name.indexOf(query) === -1 && hostName.indexOf(query) === -1;
+  });
+}
+
+async function boot() {
+  try {
+    const me = await api("/api/me");
+    csrf = me.csrf;
+    showFleet();
+    await loadHosts();
+  } catch (error) {
+    showLogin();
+  }
+}
+
+document.getElementById("login-form").addEventListener("submit", async function (event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const error = document.getElementById("login-error");
+  error.textContent = "";
+  try {
+    const result = await api("/api/login", {
+      method: "POST",
+      body: JSON.stringify({
+        username: form.username.value,
+        password: form.password.value,
+      }),
+    });
+    csrf = result.csrf;
+    form.password.value = "";
+    showFleet();
+    await loadHosts();
+  } catch (err) {
+    error.textContent = err.message;
+  }
+});
+
+document.getElementById("logout").addEventListener("click", async function () {
+  try { await api("/api/logout", { method: "POST", body: "{}" }); } catch (error) { /* signed out locally */ }
+  showLogin();
+});
+
+document.getElementById("refresh").addEventListener("click", function () {
+  loadHosts().catch(function (error) { banner(error.message); });
+});
+
+document.getElementById("filter").addEventListener("input", applyFilter);
+
+boot();

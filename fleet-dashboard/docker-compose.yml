@@ -1,0 +1,59 @@
+# Site stack for https://dash.roundhouse-designs.com.
+# www/ is gitignored, so the live project directory is a symlink to this file:
+#   /srv/rhdwp/www/dash.roundhouse-designs.com/docker-compose.yml
+# Secrets stay in that directory's .env and are not part of the image.
+
+name: dashroundhousedesigns
+
+services:
+  dashboard:
+    build: /srv/rhdwp/fleet-dashboard
+    image: rhdwp-fleet-dashboard:local
+    restart: unless-stopped
+    user: "1000:1000"
+    env_file:
+      - /srv/rhdwp/www/dash.roundhouse-designs.com/.env
+    environment:
+      HOME: /home/gaswirth
+      DASH_BIND: 0.0.0.0
+      DASH_PORT: "8080"
+      LINODE_CLI_CONFIG: /home/gaswirth/.config/linode-cli
+      SSH_IDENTITY: /home/gaswirth/.ssh/id_ed25519
+      SSH_KNOWN_HOSTS: /home/gaswirth/.ssh/known_hosts
+      LINODE_DOMAIN: roundhouse-designs.com
+    volumes:
+      - /home/gaswirth/.ssh/id_ed25519:/home/gaswirth/.ssh/id_ed25519:ro
+      - /home/gaswirth/.ssh/known_hosts:/home/gaswirth/.ssh/known_hosts:ro
+      - /home/gaswirth/.config/linode-cli:/home/gaswirth/.config/linode-cli:ro
+    networks:
+      - web
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    pids_limit: 256
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=web"
+      - "traefik.http.routers.dashroundhousedesigns_apache.entrypoints=http"
+      - "traefik.http.routers.dashroundhousedesigns_apache.rule=Host(`dash.roundhouse-designs.com`)"
+      - "traefik.http.routers.dashroundhousedesigns_apache.middlewares=https-redirect@file"
+      - "traefik.http.routers.dashroundhousedesigns_apache-secure.entrypoints=https"
+      - "traefik.http.services.dashroundhousedesigns_apache.loadbalancer.server.port=8080"
+      - "traefik.http.routers.dashroundhousedesigns_apache-secure.rule=Host(`dash.roundhouse-designs.com`)"
+      - "traefik.http.routers.dashroundhousedesigns_apache-secure.tls=true"
+      - "traefik.http.routers.dashroundhousedesigns_apache-secure.tls.certresolver=cloudflare"
+      - "traefik.http.routers.dashroundhousedesigns_apache-secure.tls.domains[0].main=dash.roundhouse-designs.com"
+
+networks:
+  web:
+    external: true
