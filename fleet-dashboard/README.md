@@ -28,7 +28,7 @@ Commands match the current `rhdwpTraefik` and `rhdwpStack` flags. The dashboard 
 
 `.env` text is rejected when it contains command substitution or an unquoted statement separator, because `rhdwpStack` sources that file.
 
-`rhdwpStack` and `rhdwpTraefik` call sudo before they do anything else. Only hosts where `sudo -n true` succeeds can run those actions. Plugin updates and database exports use the Docker group and do not need sudo. As of the first deploy, papabear has `gaswirth ALL=(ALL) NOPASSWD: ALL` and the other dockerized Linodes ask for a password.
+`rhdwpStack` and `rhdwpTraefik` call sudo before they do anything else. Apt upgrade, Traefik, and rhdwpStack actions are enabled when that host's `sudo -n true` succeeds, and disabled when it does not. Plugin updates and database exports use the Docker group and do not need sudo.
 
 ## Deploy
 
