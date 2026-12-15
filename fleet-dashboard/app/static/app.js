@@ -87,16 +87,34 @@ function banner(text) {
   node.textContent = text || "";
 }
 
+const loginView = document.getElementById("login-view");
+
+function setCovered(covered) {
+  document.body.classList.toggle("auth-locked", covered);
+  Array.from(document.body.children).forEach(function (node) {
+    if (node === loginView) return;
+    if (covered) node.setAttribute("inert", "");
+    else node.removeAttribute("inert");
+  });
+}
+
 function showLogin() {
   csrf = "";
-  document.getElementById("login-view").hidden = false;
-  document.getElementById("fleet-view").hidden = true;
+  const fleet = document.getElementById("fleet-view");
+  if (!loginView.isConnected) document.body.insertBefore(loginView, fleet);
+  loginView.hidden = false;
+  fleet.hidden = true;
   document.getElementById("refresh").hidden = true;
   document.getElementById("logout").hidden = true;
+  setCovered(true);
+  const field = loginView.querySelector("[name=username]");
+  if (field) field.focus();
 }
 
 function showFleet() {
-  document.getElementById("login-view").hidden = true;
+  loginView.hidden = true;
+  loginView.remove();
+  setCovered(false);
   document.getElementById("fleet-view").hidden = false;
   document.getElementById("refresh").hidden = false;
   document.getElementById("logout").hidden = false;

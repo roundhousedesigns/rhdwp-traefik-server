@@ -17,6 +17,8 @@
 
 * { box-sizing: border-box; }
 
+[hidden] { display: none !important; }
+
 body {
   margin: 0;
   background: var(--bg);
@@ -107,11 +109,17 @@ a.skip:focus { top: 0.5rem; }
 .ok { color: var(--ok); }
 .warn { color: var(--warn); }
 
+body.auth-locked { overflow: hidden; }
+
 .login-wrap {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
   display: grid;
   place-items: center;
-  min-height: calc(100vh - 5rem);
   padding: 1rem;
+  background: var(--bg);
+  overflow: auto;
 }
 
 .card, .host, .stack, .job, .modal {
