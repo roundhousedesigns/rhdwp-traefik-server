@@ -285,37 +285,155 @@ function readFlags(scope) {
   };
 }
 
+const SIZE_UNITS = {
+  "": 1,
+  b: 1,
+  k: 1000,
+  kb: 1000,
+  m: 1000 ** 2,
+  mb: 1000 ** 2,
+  g: 1000 ** 3,
+  gb: 1000 ** 3,
+  t: 1000 ** 4,
+  tb: 1000 ** 4,
+  ki: 1024,
+  kib: 1024,
+  mi: 1024 ** 2,
+  mib: 1024 ** 2,
+  gi: 1024 ** 3,
+  gib: 1024 ** 3,
+  ti: 1024 ** 4,
+  tib: 1024 ** 4,
+};
+
+function parseSize(text) {
+  if (!text) return null;
+  const match = /^\s*([0-9]*\.?[0-9]+)\s*([A-Za-z]*)\s*$/.exec(String(text));
+  if (!match) return null;
+  const unit = match[2].toLowerCase();
+  if (!Object.prototype.hasOwnProperty.call(SIZE_UNITS, unit)) return null;
+  return Number(match[1]) * SIZE_UNITS[unit];
+}
+
+function parseIoTotal(text) {
+  if (!text) return null;
+  const parts = String(text).split("/");
+  let total = 0;
+  let seen = false;
+  parts.forEach(function (part) {
+    const size = parseSize(part);
+    if (size == null) return;
+    total += size;
+    seen = true;
+  });
+  return seen ? total : null;
+}
+
+function cpuValue(container) {
+  if (typeof container.cpu_percent === "number") return container.cpu_percent;
+  const match = /^\s*([0-9]*\.?[0-9]+)\s*%\s*$/.exec(container.cpu || "");
+  return match ? Number(match[1]) : null;
+}
+
+function memoryValue(container) {
+  if (typeof container.mem_used === "number") return container.mem_used;
+  const raw = container.mem_usage || "";
+  const used = raw.indexOf("/") === -1 ? raw : raw.split("/")[0];
+  return parseSize(used);
+}
+
+function pidValue(container) {
+  if (typeof container.pids === "number" && Number.isFinite(container.pids)) return container.pids;
+  const parsed = Number(String(container.pids == null ? "" : container.pids).trim());
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+const CONTAINER_COLUMNS = [
+  { id: "service", label: "Service", kind: "text", value: function (row) { return row.service || ""; } },
+  { id: "name", label: "Container", kind: "text", value: function (row) { return row.name || ""; } },
+  { id: "cpu", label: "CPU", kind: "number", value: cpuValue },
+  { id: "memory", label: "Memory", kind: "number", value: memoryValue },
+  { id: "net", label: "Net I/O", kind: "number", value: function (row) { return parseIoTotal(row.net_io); } },
+  { id: "block", label: "Block I/O", kind: "number", value: function (row) { return parseIoTotal(row.block_io); } },
+  { id: "pids", label: "PIDs", kind: "number", value: pidValue },
+];
+
+function containerRow(container) {
+  const row = el("tr");
+  const service = el("td");
+  service.append(el("div", { text: container.service || "—" }));
+  service.append(el("div", { class: "image", text: container.image || "" }));
+  row.append(service);
+  row.append(el("td", { text: container.name || "—" }));
+  row.append(el("td", { text: container.cpu || "—" }));
+  const memory = el("td");
+  memory.append(el("div", { text: container.mem_usage || "—" }));
+  if (container.mem_percent) memory.append(el("div", { class: "image", text: container.mem_percent }));
+  row.append(memory);
+  row.append(el("td", { text: container.net_io || "—" }));
+  row.append(el("td", { text: container.block_io || "—" }));
+  row.append(el("td", { text: container.pids == null || container.pids === "" ? "—" : String(container.pids) }));
+  return row;
+}
+
 function containerTable(containers) {
   const wrap = el("div", { class: "table-wrap" });
   if (!containers.length) {
     wrap.append(el("p", { class: "muted", text: "No running containers." }));
     return wrap;
   }
+  const state = { key: "", dir: "asc" };
   const table = el("table");
   const head = el("tr");
-  ["Service", "Container", "CPU", "Memory", "Net I/O", "Block I/O", "PIDs"].forEach(function (name) {
-    head.append(el("th", { text: name, scope: "col" }));
+  CONTAINER_COLUMNS.forEach(function (column) {
+    const button = el("button", { type: "button", class: "sort-btn" });
+    button.append(el("span", { text: column.label }));
+    button.append(el("span", { class: "sort-mark", "aria-hidden": "true" }));
+    button.addEventListener("click", function () {
+      if (state.key === column.id) state.dir = state.dir === "asc" ? "desc" : "asc";
+      else {
+        state.key = column.id;
+        state.dir = "asc";
+      }
+      paint();
+    });
+    head.append(el("th", { scope: "col", "aria-sort": "none" }, [button]));
   });
   table.append(el("thead", {}, [head]));
   const body = el("tbody");
-  containers.forEach(function (container) {
-    const row = el("tr");
-    const service = el("td");
-    service.append(el("div", { text: container.service || "—" }));
-    service.append(el("div", { class: "image", text: container.image || "" }));
-    row.append(service);
-    row.append(el("td", { text: container.name || "—" }));
-    row.append(el("td", { text: container.cpu || "—" }));
-    const memory = el("td");
-    memory.append(el("div", { text: container.mem_usage || "—" }));
-    if (container.mem_percent) memory.append(el("div", { class: "image", text: container.mem_percent }));
-    row.append(memory);
-    row.append(el("td", { text: container.net_io || "—" }));
-    row.append(el("td", { text: container.block_io || "—" }));
-    row.append(el("td", { text: String(container.pids || 0) }));
-    body.append(row);
-  });
   table.append(body);
+
+  function paint() {
+    const headers = head.querySelectorAll("th");
+    CONTAINER_COLUMNS.forEach(function (column, index) {
+      let sort = "none";
+      if (column.id === state.key) sort = state.dir === "desc" ? "descending" : "ascending";
+      headers[index].setAttribute("aria-sort", sort);
+    });
+    const column = CONTAINER_COLUMNS.find(function (item) { return item.id === state.key; });
+    const ordered = containers.map(function (container, index) {
+      return { container: container, index: index, value: column ? column.value(container) : null };
+    });
+    if (column) {
+      ordered.sort(function (left, right) {
+        const leftMissing = left.value == null || left.value === "";
+        const rightMissing = right.value == null || right.value === "";
+        if (leftMissing || rightMissing) {
+          if (leftMissing && rightMissing) return left.index - right.index;
+          return leftMissing ? 1 : -1;
+        }
+        let compared = column.kind === "number"
+          ? left.value - right.value
+          : String(left.value).localeCompare(String(right.value), undefined, { sensitivity: "base" });
+        if (state.dir === "desc") compared = -compared;
+        if (compared === 0) return left.index - right.index;
+        return compared;
+      });
+    }
+    body.replaceChildren.apply(body, ordered.map(function (item) { return containerRow(item.container); }));
+  }
+
+  paint();
   wrap.append(table);
   return wrap;
 }
