@@ -16,7 +16,9 @@ help() {
 	echo
 	echo 'Syntax: rhdwpTraefik [-h][-d][-f][-a][-m dirname][-n dirname][-N dirname][-s][-k]'
 	echo
-	echo 'Grafana is served at https://<host FQDN> and starts with this stack.'
+	echo 'Monitoring (Prometheus, cAdvisor, Grafana) stays off unless MONITORING=true'
+	echo 'in traefik/.env. The default is false. When it is off, this script stops'
+	echo 'the monitoring Compose project and leaves its volumes in place.'
 	echo 'GRAFANA_ADMIN_USER and GRAFANA_ADMIN_PASSWORD are stored in traefik/.env.'
 	echo
 	echo '  -h            Help and usage'
@@ -143,8 +145,48 @@ dotenv_quote() {
 	printf "%s%s%s" "$sq" "$escaped" "$sq"
 }
 
+monitoringEnabled() {
+	## True only when MONITORING is exactly "true" (any case).
+	## Unset, empty, and every other value stay off.
+	local value="${MONITORING-}"
+	value="${value//$'\r'/}"
+	value="${value#"${value%%[![:space:]]*}"}"
+	value="${value%"${value##*[![:space:]]}"}"
+	if [[ ${#value} -ge 2 && ( "$value" == \"*\" || "$value" == \'*\' ) ]]; then
+		value="${value:1:${#value}-2}"
+		value="${value#"${value%%[![:space:]]*}"}"
+		value="${value%"${value##*[![:space:]]}"}"
+	fi
+	value="${value,,}"
+	[[ "$value" == "true" ]]
+}
+
+applyMonitoringFlag() {
+	## Normalize the in-memory flag to true or false.
+	if monitoringEnabled; then
+		MONITORING=true
+	else
+		MONITORING=false
+	fi
+}
+
+sourceEnvFile() {
+	## Load traefik/.env. MONITORING comes only from that file: an ambient
+	## value is discarded so a login shell cannot turn the stack on.
+	## $1: path to the env file
+	local env_file="$1"
+	unset MONITORING
+	if [[ -r "$env_file" ]]; then
+		# shellcheck disable=SC1090
+		. "$env_file"
+	fi
+	applyMonitoringFlag
+}
+
 writeEnv() {
 	## Write to .env and lock it down
+
+	applyMonitoringFlag
 
 	# Keep an existing Grafana password (setupFiles sources traefik/.env).
 	# Generate one the same way this script builds other random tokens.
@@ -177,6 +219,7 @@ writeEnv() {
 		DEV_SMTP_FROM=$DEV_SMTP_FROM
 		LOGLEVEL=$LOGLEVEL
 		DASHBOARD_AUTH=$DASHBOARD_AUTH
+		MONITORING=$MONITORING
 		GRAFANA_ADMIN_USER=${_grafana_admin_user_quoted}
 		GRAFANA_ADMIN_PASSWORD=${_grafana_admin_password_quoted}
 	EOT
@@ -303,11 +346,7 @@ setupFiles() {
 
 	## Environment variables file
 	envFile="${traefikDir}/.env"
-	if [[ -r "$envFile" ]]; then
-		# shellcheck disable=SC1091
-		# shellcheck source=/srv/rhdwp/traefik/.env
-		. "$envFile"
-	fi
+	sourceEnvFile "$envFile"
 	# Host identity must follow the machine. A stale traefik/.env FQDN/HOSTNAME
 	# (e.g. after a rename) otherwise points Grafana ACME + certs-dumper at a
 	# domain with no public DNS, so the host cert never appears and we fall
@@ -487,6 +526,18 @@ EOF
 	echo "(Stack not started.)"
 }
 
+reconcileMonitoring() {
+	## Start Prometheus, cAdvisor, and Grafana only when MONITORING=true.
+	## Otherwise stop that Compose project and keep its named volumes.
+	if monitoringEnabled; then
+		echo "Monitoring enabled (MONITORING=true). Starting Prometheus, cAdvisor, and Grafana."
+		startMonitoring
+	else
+		echo "Monitoring disabled (MONITORING is not true). Stopping Prometheus, cAdvisor, and Grafana without deleting volumes."
+		stopMonitoring
+	fi
+}
+
 startMonitoring() {
 	## Separate Compose project so Traefik's `down -v` cannot drop its data.
 	local composeFile="${rootDir}/monitoring/docker-compose.yml"
@@ -558,7 +609,7 @@ startStack() {
 		done
 	)
 
-	startMonitoring
+	reconcileMonitoring
 }
 
 stopStack() {
@@ -602,6 +653,9 @@ runMemoryMonitor() {
 	sudo -u "$user" "$monitor_script" "${args[@]}"
 	exit $?
 }
+
+# Tests source this file for the functions above. Running it still starts the stack.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 
 #########
 # Main ##
@@ -784,3 +838,4 @@ startStack
 cleanUp
 
 exit 0
+fi
