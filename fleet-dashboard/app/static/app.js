@@ -734,15 +734,78 @@ async function loadHosts() {
   const data = await api("/api/hosts");
   if (data.error) banner(data.error);
   const root = document.getElementById("hosts");
+  const hosts = data.hosts || [];
+  const current = document.querySelector("[role='tab'][aria-selected='true']");
+  const keep = current ? current.dataset.host : "";
   root.replaceChildren();
-  (data.hosts || []).forEach(function (summary) {
+  if (!hosts.length) {
+    root.append(el("p", { text: "No Linodes are tagged dockerized." }));
+    return;
+  }
+  const labels = hosts.map(function (summary) { return summary.label; });
+  const active = labels.indexOf(keep) >= 0 ? keep : labels[0];
+  const tablist = el("div", {
+    class: "host-tabs",
+    role: "tablist",
+    "aria-label": "Hosts",
+    id: "host-tabs",
+  });
+  tablist.addEventListener("keydown", onHostTabKeydown);
+  const panels = el("div", { class: "host-panels" });
+  hosts.forEach(function (summary) {
+    const selected = summary.label === active;
+    const tab = el("button", {
+      type: "button",
+      class: "host-tab",
+      role: "tab",
+      id: "tab-" + summary.label,
+      "aria-controls": "panel-" + summary.label,
+      "aria-selected": selected ? "true" : "false",
+      tabindex: selected ? "0" : "-1",
+      "data-host": summary.label,
+      text: summary.label,
+    });
+    tab.addEventListener("click", function () { selectHostTab(tab); });
+    tablist.append(tab);
     const section = hostShell(summary);
-    root.append(section);
+    section.id = "panel-" + summary.label;
+    section.setAttribute("role", "tabpanel");
+    section.setAttribute("aria-labelledby", "tab-" + summary.label);
+    section.hidden = !selected;
+    panels.append(section);
     loadHost(summary.label, section, false);
   });
-  if (!data.hosts || !data.hosts.length) {
-    root.append(el("p", { text: "No Linodes are tagged dockerized." }));
-  }
+  root.append(tablist);
+  root.append(panels);
+}
+
+function selectHostTab(tab) {
+  const list = tab.closest("[role='tablist']");
+  if (!list) return;
+  list.querySelectorAll("[role='tab']").forEach(function (item) {
+    const selected = item === tab;
+    item.setAttribute("aria-selected", selected ? "true" : "false");
+    item.tabIndex = selected ? 0 : -1;
+    const panel = document.getElementById(item.getAttribute("aria-controls"));
+    if (panel) panel.hidden = !selected;
+  });
+}
+
+function onHostTabKeydown(event) {
+  const current = event.target.closest("[role='tab']");
+  if (!current) return;
+  const tabs = Array.from(current.closest("[role='tablist']").querySelectorAll("[role='tab']"));
+  const index = tabs.indexOf(current);
+  if (index < 0) return;
+  let next = null;
+  if (event.key === "ArrowRight") next = tabs[(index + 1) % tabs.length];
+  else if (event.key === "ArrowLeft") next = tabs[(index - 1 + tabs.length) % tabs.length];
+  else if (event.key === "Home") next = tabs[0];
+  else if (event.key === "End") next = tabs[tabs.length - 1];
+  if (!next) return;
+  event.preventDefault();
+  selectHostTab(next);
+  next.focus();
 }
 
 function applyFilter() {
@@ -752,6 +815,21 @@ function applyFilter() {
     const hostName = host ? host.dataset.host.toLowerCase() : "";
     const name = (node.dataset.stack || "").toLowerCase();
     node.hidden = Boolean(query) && name.indexOf(query) === -1 && hostName.indexOf(query) === -1;
+  });
+  document.querySelectorAll("[role='tab']").forEach(function (tab) {
+    if (!query) {
+      tab.classList.remove("tab-match");
+      return;
+    }
+    const panel = document.getElementById(tab.getAttribute("aria-controls"));
+    const hostName = (tab.dataset.host || "").toLowerCase();
+    let match = hostName.indexOf(query) !== -1;
+    if (panel) {
+      panel.querySelectorAll("[data-stack]").forEach(function (node) {
+        if ((node.dataset.stack || "").toLowerCase().indexOf(query) !== -1) match = true;
+      });
+    }
+    tab.classList.toggle("tab-match", match);
   });
 }
 
