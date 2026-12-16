@@ -1,6 +1,10 @@
 "use strict";
 
 let csrf = "";
+let sampleTimer = 0;
+const hostSnapshots = {};
+const hostSummaries = {};
+const hostHistory = {};
 
 const PHP_CHOICES = ["8.1", "8.2", "8.3", "8.4"];
 
@@ -661,6 +665,139 @@ function renderGroup(host, section, group) {
   return details;
 }
 
+function noteHostSample(host) {
+  if (!host || !host.label) return;
+  hostSnapshots[host.label] = host;
+  const history = hostHistory[host.label] || { cpu: [], ram: [] };
+  const cpu = host.rollup && typeof host.rollup.cpu_percent === "number" ? host.rollup.cpu_percent : null;
+  const meta = host.meta || {};
+  let ram = null;
+  if (meta.mem_total) {
+    ram = ((meta.mem_total - (meta.mem_available || 0)) / meta.mem_total) * 100;
+  }
+  const stamp = host.collected_at || 0;
+  const last = history.cpu.length ? history.cpu[history.cpu.length - 1] : null;
+  if (!last || last.t !== stamp) {
+    history.cpu.push({ t: stamp, v: cpu });
+    history.ram.push({ t: stamp, v: ram });
+    history.cpu = history.cpu.slice(-24);
+    history.ram = history.ram.slice(-24);
+  }
+  hostHistory[host.label] = history;
+  paintOverviewCard(host.label);
+}
+
+function sparkline(series, tone) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 120 32");
+  svg.setAttribute("class", "spark " + tone);
+  svg.setAttribute("aria-hidden", "true");
+  const values = series.map(function (point) { return point.v; }).filter(function (value) {
+    return typeof value === "number";
+  });
+  if (!values.length) return svg;
+  const peak = Math.max.apply(null, values.concat([1]));
+  const floor = Math.min.apply(null, values.concat([0]));
+  const span = peak - floor || 1;
+  const width = 120;
+  if (series.length === 1 && typeof series[0].v === "number") {
+    const height = Math.max(((series[0].v - floor) / span) * 26, 1.5);
+    const bar = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+    bar.setAttribute("x", "2");
+    bar.setAttribute("width", "116");
+    bar.setAttribute("y", (30 - height).toFixed(1));
+    bar.setAttribute("height", height.toFixed(1));
+    bar.setAttribute("rx", "2");
+    bar.setAttribute("fill", "currentColor");
+    bar.setAttribute("opacity", "0.35");
+    svg.append(bar);
+  }
+  const coords = series.map(function (point, index) {
+    const value = typeof point.v === "number" ? point.v : floor;
+    const x = series.length === 1 ? width / 2 : (index * width) / (series.length - 1);
+    const y = 30 - ((value - floor) / span) * 26;
+    return x.toFixed(1) + "," + y.toFixed(1);
+  });
+  const line = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+  line.setAttribute("fill", "none");
+  line.setAttribute("stroke", "currentColor");
+  line.setAttribute("stroke-width", "1.6");
+  line.setAttribute("points", coords.join(" "));
+  svg.append(line);
+  const end = coords[coords.length - 1].split(",");
+  const dot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+  dot.setAttribute("cx", end[0]);
+  dot.setAttribute("cy", end[1]);
+  dot.setAttribute("r", "2.4");
+  dot.setAttribute("fill", "currentColor");
+  svg.append(dot);
+  return svg;
+}
+
+function overviewCard(summary) {
+  hostSummaries[summary.label] = summary;
+  const card = el("button", {
+    type: "button",
+    class: "overview-card",
+    "data-overview-host": summary.label,
+  });
+  card.addEventListener("click", function () {
+    const tab = document.getElementById("tab-" + summary.label);
+    if (!tab) return;
+    selectHostTab(tab);
+    tab.focus();
+  });
+  paintOverviewCard(summary.label, card, summary);
+  return card;
+}
+
+function paintOverviewCard(label, existing, summary) {
+  const card = existing || Array.from(document.querySelectorAll("[data-overview-host]")).find(function (node) {
+    return node.dataset.overviewHost === label;
+  });
+  if (!card) return;
+  const host = hostSnapshots[label] || {};
+  const info = summary || hostSummaries[label] || {};
+  const meta = host.meta || {};
+  const rollup = host.rollup || {};
+  const history = hostHistory[label] || { cpu: [], ram: [] };
+  const stacks = (host.groups || []).filter(function (group) { return group.kind === "site"; }).length;
+  const reachable = host.error ? "Unreachable" : (host.collected_at ? "Reachable" : "Collecting");
+  const status = [host.status || info.status || "", host.region || info.region || "", host.type || info.type || "", reachable].filter(Boolean).join(" · ");
+  const cpuText = typeof rollup.cpu_percent === "number" ? rollup.cpu_percent.toFixed(1) + "%" : "—";
+  let ramText = "—";
+  if (meta.mem_total) {
+    const used = meta.mem_total - (meta.mem_available || 0);
+    ramText = Math.round((used / meta.mem_total) * 100) + "% · " + formatBytes(used) + " / " + formatBytes(meta.mem_total);
+  }
+  card.classList.toggle("bad", Boolean(host.error));
+  card.replaceChildren();
+  card.append(el("strong", { text: label }));
+  card.append(el("span", { class: "muted", text: status }));
+  if (host.error) card.append(el("span", { class: "error", text: host.error }));
+  const stats = el("span", { class: "overview-stats" });
+  if (host.collected_at) {
+    stats.append(el("span", { text: (rollup.containers || 0) + " containers" }));
+    stats.append(el("span", { text: stacks + " stacks" }));
+    stats.append(el("span", { text: meta.sudo_nopasswd ? "sudo ready" : "sudo needs a password" }));
+    const traefik = (host.groups || []).find(function (group) { return group.kind === "traefik"; });
+    if (traefik) {
+      stats.append(el("span", { text: (traefik.rollup && traefik.rollup.containers) ? "Traefik up" : "Traefik down" }));
+    }
+  } else if (!host.error) {
+    stats.append(el("span", { text: "Collecting stats…" }));
+  }
+  card.append(stats);
+  const cpuRow = el("span", { class: "spark-row" });
+  cpuRow.append(el("span", { text: "CPU sum " + cpuText }));
+  cpuRow.append(sparkline(history.cpu, "cpu"));
+  const ramRow = el("span", { class: "spark-row" });
+  ramRow.append(el("span", { text: "RAM " + ramText }));
+  ramRow.append(sparkline(history.ram, "ram"));
+  card.append(cpuRow);
+  card.append(ramRow);
+}
+
 function renderHost(section, host) {
   const body = section.querySelector(".host-body");
   body.replaceChildren();
@@ -691,6 +828,7 @@ function renderHost(section, host) {
   (host.groups || []).forEach(function (group) {
     body.append(renderGroup(host, section, group));
   });
+  noteHostSample(host);
   applyFilter();
 }
 
@@ -726,6 +864,8 @@ async function loadHost(label, section, force) {
   } catch (error) {
     const body = section.querySelector(".host-body");
     body.replaceChildren(el("p", { class: "error", text: error.message }));
+    hostSnapshots[label] = { label: label, error: error.message };
+    paintOverviewCard(label);
   }
 }
 
@@ -743,7 +883,8 @@ async function loadHosts() {
     return;
   }
   const labels = hosts.map(function (summary) { return summary.label; });
-  const active = labels.indexOf(keep) >= 0 ? keep : labels[0];
+  let active = "overview";
+  if (keep && (keep === "overview" || labels.indexOf(keep) !== -1)) active = keep;
   const tablist = el("div", {
     class: "host-tabs",
     role: "tablist",
@@ -752,31 +893,54 @@ async function loadHosts() {
   });
   tablist.addEventListener("keydown", onHostTabKeydown);
   const panels = el("div", { class: "host-panels" });
-  hosts.forEach(function (summary) {
-    const selected = summary.label === active;
+  function addTab(id, labelText, panel) {
+    const selected = id === active;
     const tab = el("button", {
       type: "button",
       class: "host-tab",
       role: "tab",
-      id: "tab-" + summary.label,
-      "aria-controls": "panel-" + summary.label,
+      id: "tab-" + id,
+      "aria-controls": "panel-" + id,
       "aria-selected": selected ? "true" : "false",
       tabindex: selected ? "0" : "-1",
-      "data-host": summary.label,
-      text: summary.label,
+      "data-host": id,
+      text: labelText,
     });
     tab.addEventListener("click", function () { selectHostTab(tab); });
     tablist.append(tab);
+    panel.id = "panel-" + id;
+    panel.setAttribute("role", "tabpanel");
+    panel.setAttribute("aria-labelledby", "tab-" + id);
+    panel.hidden = !selected;
+    panels.append(panel);
+  }
+  const overview = el("section", { class: "overview", "data-host": "overview" });
+  overview.append(el("h2", { text: "Overview" }));
+  overview.append(el("p", { class: "muted", text: "Totals come from the latest collection. Each graph adds a sample about once a minute while this page is open." }));
+  const grid = el("div", { class: "overview-grid", id: "overview-grid" });
+  hosts.forEach(function (summary) { grid.append(overviewCard(summary)); });
+  overview.append(grid);
+  addTab("overview", "Overview", overview);
+  const sections = {};
+  hosts.forEach(function (summary) {
     const section = hostShell(summary);
-    section.id = "panel-" + summary.label;
-    section.setAttribute("role", "tabpanel");
-    section.setAttribute("aria-labelledby", "tab-" + summary.label);
-    section.hidden = !selected;
-    panels.append(section);
-    loadHost(summary.label, section, false);
+    sections[summary.label] = section;
+    addTab(summary.label, summary.label, section);
   });
   root.append(tablist);
   root.append(panels);
+  hosts.forEach(function (summary) {
+    loadHost(summary.label, sections[summary.label], false);
+  });
+  if (sampleTimer) clearInterval(sampleTimer);
+  sampleTimer = setInterval(function () {
+    const fleet = document.getElementById("fleet-view");
+    if (!fleet || fleet.hidden) return;
+    hosts.forEach(function (summary) {
+      const section = document.getElementById("panel-" + summary.label);
+      if (section) loadHost(summary.label, section, false);
+    });
+  }, 60000);
 }
 
 function selectHostTab(tab) {
@@ -816,13 +980,25 @@ function applyFilter() {
     const name = (node.dataset.stack || "").toLowerCase();
     node.hidden = Boolean(query) && name.indexOf(query) === -1 && hostName.indexOf(query) === -1;
   });
+  document.querySelectorAll("[data-overview-host]").forEach(function (card) {
+    const name = (card.dataset.overviewHost || "").toLowerCase();
+    card.hidden = Boolean(query) && name.indexOf(query) === -1;
+  });
   document.querySelectorAll("[role='tab']").forEach(function (tab) {
     if (!query) {
       tab.classList.remove("tab-match");
       return;
     }
-    const panel = document.getElementById(tab.getAttribute("aria-controls"));
     const hostName = (tab.dataset.host || "").toLowerCase();
+    if (hostName === "overview") {
+      let match = "overview".indexOf(query) !== -1;
+      document.querySelectorAll("[data-overview-host]").forEach(function (card) {
+        if ((card.dataset.overviewHost || "").toLowerCase().indexOf(query) !== -1) match = true;
+      });
+      tab.classList.toggle("tab-match", match);
+      return;
+    }
+    const panel = document.getElementById(tab.getAttribute("aria-controls"));
     let match = hostName.indexOf(query) !== -1;
     if (panel) {
       panel.querySelectorAll("[data-stack]").forEach(function (node) {
