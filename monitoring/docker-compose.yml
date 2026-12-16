@@ -1,6 +1,7 @@
 # Localhost metrics plus Grafana. rhdwpTraefik starts this project after Traefik
-# and stops it without -v. FQDN, GRAFANA_ADMIN_USER, and GRAFANA_ADMIN_PASSWORD
-# come from traefik/.env (exported by the script before `up`).
+# only when MONITORING=true in traefik/.env. The default is false, and then the
+# script stops this project without deleting volumes. FQDN, GRAFANA_ADMIN_USER,
+# and GRAFANA_ADMIN_PASSWORD come from traefik/.env (exported before compose).
 name: monitoring
 
 services:
